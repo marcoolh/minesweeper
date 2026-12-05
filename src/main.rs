@@ -2,12 +2,23 @@ use std::io::{stdout, Write, Result};
 use crossterm::{
     style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     ExecutableCommand,
-    terminal,
+    terminal::{self, Clear, ClearType},
+    execute,
+    cursor,
     event::{self, Event, KeyCode}
 };
 use std::sync::mpsc;
 use std::thread::spawn;
 
+
+fn clear_screen() -> Result<()> {
+    execute!(
+        stdout(),
+        Clear(ClearType::All),
+        cursor::MoveTo(0, 0)
+    )?;
+    Ok(())
+}
 
 fn display(width: u16, height: u16, map: &Vec<u16>, cursor: (u16, u16)) -> Result<()> {
     let size = (width * height) as usize;
@@ -206,6 +217,7 @@ fn game_loop(dim: (u16, u16), map: &mut Vec<u16>, cursor: &mut (u16, u16), rx: m
     let mut moves = 0;
 
     while let Ok(event) = rx.recv() {
+        clear_screen()?;
         if let Event::Key(key) = event {
             match key.code {
                 KeyCode::Char('q') => break,
@@ -246,6 +258,7 @@ fn game_loop(dim: (u16, u16), map: &mut Vec<u16>, cursor: &mut (u16, u16), rx: m
                 KeyCode::Char(' ') => {
                     let idx = (cursor.1 * dim.0 + cursor.0) as usize;
                     if map[idx] >= 20 {
+                        display(dim.0, dim.1, map, *cursor)?;
                         continue; // flagged tiles can't be discovered
                     }
                     if moves == 0 {
@@ -262,17 +275,91 @@ fn game_loop(dim: (u16, u16), map: &mut Vec<u16>, cursor: &mut (u16, u16), rx: m
                                 map[i] = 9;
                             }
                         }
-                        let _ = display(dim.0, dim.1, map, *cursor);
                         return Ok(2);
                     }
                     moves += 1;
                 },
+                _ => {
+                    clear_screen()?;
+                    display(dim.0, dim.1, map, *cursor)?;
+                }
+            }
+            display(dim.0, dim.1, map, *cursor)?;
+        }
+    }
+    return Ok(0);
+}
+
+fn menu(rx: &mpsc::Receiver<Event>) -> Result<i8> {
+    let mut selection: i8 = 0;
+    clear_screen()?;
+    stdout()
+        .execute(Print("Choose difficulty\r\n"))?
+        .execute(ResetColor)?;
+    stdout()
+        .execute(SetForegroundColor(if selection == 0 {Color::Cyan} else {Color::Reset}))?
+        .execute(Print("Easy\r\n"))?
+        .execute(ResetColor)?;
+    stdout()
+        .execute(SetForegroundColor(if selection == 1 {Color::Yellow} else {Color::Reset}))?
+        .execute(Print("Medium\r\n"))?
+        .execute(ResetColor)?;
+    stdout()
+        .execute(SetForegroundColor(if selection == 2 {Color::Red} else {Color::Reset}))?
+        .execute(Print("Hard\r\n"))?
+        .execute(ResetColor)?;
+    stdout()
+        .execute(SetForegroundColor(if selection == 3 {Color::Magenta} else {Color::Reset}))?
+        .execute(Print("Quit\r\n"))?
+        .execute(ResetColor)?;
+    while let Ok(event) = rx.recv() {
+        if let Event::Key(key) = event {
+            match key.code {
+                KeyCode::Up => {
+                    if selection > 0 {
+                        selection -= 1;
+                    }
+                },
+                KeyCode::Down => {
+                    if selection < 3 {
+                        selection += 1;
+                    }
+                },
+                KeyCode::Enter => {
+                    clear_screen()?;
+                    return Ok(selection);
+                },
                 _ => continue
             }
         }
-        let _ = display(dim.0, dim.1, map, *cursor);
+        clear_screen()?;
+        stdout()
+            .execute(Print("Choose difficulty\r\n"))?
+            .execute(ResetColor)?;
+        stdout()
+            .execute(SetForegroundColor(if selection == 0 {Color::Cyan} else {Color::Reset}))?
+            .execute(Print("Easy\r\n"))?
+            .execute(ResetColor)?;
+        stdout()
+            .execute(SetForegroundColor(if selection == 1 {Color::Yellow} else {Color::Reset}))?
+            .execute(Print("Medium\r\n"))?
+            .execute(ResetColor)?;
+        stdout()
+            .execute(SetForegroundColor(if selection == 2 {Color::Red} else {Color::Reset}))?
+            .execute(Print("Hard\r\n"))?
+            .execute(ResetColor)?;
+        stdout()
+            .execute(SetForegroundColor(if selection == 3 {Color::Magenta} else {Color::Reset}))?
+            .execute(Print("Quit\r\n"))?
+            .execute(ResetColor)?;
+    
     }
-    return Ok(0);
+    Ok(3)
+}
+
+fn get_settings(difficulty: i8) -> Result<Vec<u16>> {
+    let settings = vec![(10*difficulty) as u16, (5*difficulty) as u16, (30 * difficulty) as u16];
+    return Ok(settings);
 }
 
 fn main() -> Result<()> {
@@ -280,23 +367,29 @@ fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel::<Event>();
     spawn(move || kb_listen(tx));
 
-    let _ = stdout().flush();
-    //TODO: menu, settings
-    let dim = (10u16, 10u16);
-    let amount = 20;    // 0-255
-    let mut map = generate_map(dim.0, dim.1, amount)?;
-    let mut cursor = (dim.0 / 2, dim.1 / 2);
-    let _ = display(dim.0, dim.1, &map, cursor);
-    
-    let status = game_loop(dim, &mut map, &mut cursor, rx)?;
+    stdout().flush()?;
+    let select = menu(&rx)?;
 
-    if status == 1 {
-        print!("\r\nYou won !\r\n");
-    } else if status == 2 {
-        print!("\r\nYou have unfortunately been obliterated by a mine.\r\n");
-        //TODO: more death messages
-    } else if status == -1 {
-        print!("Error");
+    if select != 3 {
+        let settings = get_settings(select+1)?;
+        let dim = (settings[0], settings[1]);
+        let amount = settings[2] as u8;    // 0-255
+        let mut map = generate_map(dim.0, dim.1, amount)?;
+        let mut cursor = (dim.0 / 2, dim.1 / 2);
+        display(dim.0, dim.1, &map, cursor)?;
+        
+        let status = game_loop(dim, &mut map, &mut cursor, rx)?;
+
+        display(dim.0, dim.1, &map, cursor)?;
+
+        if status == 1 {
+            print!("\r\nYou won !\r\n");
+        } else if status == 2 {
+            print!("\r\nYou have unfortunately been obliterated by a mine.\r\n");
+            //TODO: more death messages
+        } else if status == -1 {
+            print!("Error");
+        }
     }
 
     terminal::disable_raw_mode()?;
