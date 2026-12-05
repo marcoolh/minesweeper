@@ -22,7 +22,7 @@ jobs:
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     env:
-      BIN: minesweeper-cli   # your crate name
+      BIN: minesweeper
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
