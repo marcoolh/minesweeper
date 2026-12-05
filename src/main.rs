@@ -174,9 +174,9 @@ fn main() -> Result<()> {
 
 // wsad or arrows to move cursor, shift to mark, space to discover
 
-// display
 // map generates
 // calculate around
+// display
 // player clicks somewhere (or selects with the cursor)
 // remove if mine on click, maybe move it
 // propagate
