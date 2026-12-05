@@ -78,7 +78,7 @@ fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, 
                         .execute(ResetColor)?;
                 }
                 _ => {
-                    if cell_data < 20 {
+                    if cell_data >= 20 {
                         content_b = "#";
                     }
                     // print!("{}", (content_a.to_owned() + content_b + content_c).on_blue());
