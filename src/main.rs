@@ -2,10 +2,15 @@ use std::io::{stdout, Write, Result};
 use crossterm::{
     style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     ExecutableCommand,
+    terminal,
+    event::{self, Event, KeyCode, KeyEvent}
 };
+use std::sync::mpsc;
+use std::thread::spawn;
+
 
 fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, u16)) -> Result<()> {
-    println!("There are {} mines total, {} remaining.", map[*size], map[*size+1]);
+    print!("There are {} mines total, {} remaining.\r\n", map[*size], map[*size+1]);
     for y in 0..height {
         for x in 0..width {
             let mut content_a = " ";
@@ -89,7 +94,7 @@ fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, 
                 }
             }
         }
-        println!();
+        print!("\r\n");
     }
     Ok(())
 }
@@ -147,16 +152,65 @@ fn generate_map(width: u16, height: u16, density: u8) -> Result<Vec<u16>> {
     Ok(map)
 }
 
+fn kb_listen(tx: mpsc::Sender<Event>) {
+    loop {
+        match event::read().unwrap() {
+            Event::Key(key) => {
+                if tx.send(Event::Key(key)).is_err() {
+                    break; // receiver is gone, stop listening
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+
 fn main() -> Result<()> {
+    terminal::enable_raw_mode()?;
+    let (tx, rx) = mpsc::channel::<Event>();
+    spawn(move || kb_listen(tx));
+
     let _ = stdout().flush();
     //TODO: menu, settings
     let dim = (5u16, 5u16);
-    let size: usize = (dim.0*dim.1).into();
-    let map = generate_map(dim.0, dim.1, 40);
-    let cursor = (dim.0 / 2, dim.1 / 2);
-    println!("{:?}", map);
-    let _ = display(dim.0, dim.1, &map?, &size, cursor);
+    let size: usize = (dim.0 * dim.1).into();
+    let map = generate_map(dim.0, dim.1, 40)?;
+    let mut cursor = (dim.0 / 2, dim.1 / 2);
+    print!("{:?}\r\n", map);
+    let _ = display(dim.0, dim.1, &map, &size, cursor);
 
+    while let Ok(event) = rx.recv() {
+        if let Event::Key(key) = event {
+            match key.code {
+                KeyCode::Char('q') => break,
+                KeyCode::Char('w') => {
+                    if cursor.1 > 0 {
+                        cursor.1 -= 1;
+                    }
+                },
+                KeyCode::Char('a') => {
+                    if cursor.0 > 0 {
+                        cursor.0 -= 1;
+                    }
+                },
+                KeyCode::Char('s') => {
+                    if cursor.1 < dim.1 - 1 {
+                        cursor.1 += 1;
+                    }
+                },
+                KeyCode::Char('d') => {
+                    if cursor.0 < dim.0 - 1 {
+                        cursor.0 += 1;
+                    }
+                },
+                _ => todo!()
+            }
+        }
+        let _ = display(dim.0, dim.1, &map, &size, cursor);
+    }
+
+    terminal::disable_raw_mode()?;
     Ok(())
 }
 
