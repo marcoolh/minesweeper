@@ -3,14 +3,14 @@ use crossterm::{
     style::{Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor},
     ExecutableCommand,
     terminal,
-    event::{self, Event, KeyCode, KeyEvent}
+    event::{self, Event, KeyCode}
 };
 use std::sync::mpsc;
 use std::thread::spawn;
 
 
-fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, u16)) -> Result<()> {
-    print!("There are {} mines total, {} remaining.\r\n", map[*size], map[*size+1]);
+fn display(width: u16, height: u16, map: &Vec<u16>, cursor: (u16, u16)) -> Result<()> {
+    let size = (width * height) as usize;
     for y in 0..height {
         for x in 0..width {
             let mut content_a = " ";
@@ -85,10 +85,11 @@ fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, 
                 _ => {
                     if cell_data >= 20 {
                         content_b = "#";
+                        // different fgc
                     }
-                    // print!("{}", (content_a.to_owned() + content_b + content_c).on_blue());
                     stdout()
                         .execute(SetBackgroundColor(Color::Rgb {r: 71, g: 120, b: 245}))?
+                        // .execute(SetForegroundColor(fgc))?
                         .execute(Print(content_a.to_owned() + content_b + content_c))?
                         .execute(ResetColor)?;
                 }
@@ -96,6 +97,10 @@ fn display(width: u16, height: u16, map: &Vec<u16>, size: &usize, cursor: (u16, 
         }
         print!("\r\n");
     }
+    print!("There are {} mines total, {} remaining.\r\n", map[size], remaining(map, size));
+    print!("Use WASD to move, E to mark a tile, SPACE to discover a tile\r\n");
+    print!("Press C to check.\r\n");
+    print!("Q to quit.\r\n");
     Ok(())
 }
 
@@ -142,14 +147,36 @@ fn generate_map(width: u16, height: u16, density: u8) -> Result<Vec<u16>> {
                 map.push(19);//19
                 mine_count += 1;
             } else {
-                map.push(0);//10
+                map.push(10);//10
             }
         }
     }
     map.push(mine_count);
-    map.push(mine_count);
-    fill_counts(width, height, &mut map)?;
     Ok(map)
+}
+
+fn reveal_tile(width: u16, height: u16, map: &mut Vec<u16>, x: u16, y: u16) -> Result<()> {
+    let idx = (y * width + x) as usize;
+    if map[idx] <= 9 || map[idx] >= 20 {
+        return Ok(());
+    }
+    map[idx] -= 10;
+    if map[idx] == 0 {
+        for dx in -1i16..=1 {
+            for dy in -1i16..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let cx = x as i16 + dx;
+                let cy = y as i16 + dy;
+                if cx < 0 || cx >= width as i16 || cy < 0 || cy >= height as i16 {
+                    continue;
+                }
+                reveal_tile(width, height, map, cx as u16, cy as u16)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn kb_listen(tx: mpsc::Sender<Event>) {
@@ -157,7 +184,7 @@ fn kb_listen(tx: mpsc::Sender<Event>) {
         match event::read().unwrap() {
             Event::Key(key) => {
                 if tx.send(Event::Key(key)).is_err() {
-                    break; // receiver is gone, stop listening
+                    break;
                 }
             }
             _ => {}
@@ -165,20 +192,18 @@ fn kb_listen(tx: mpsc::Sender<Event>) {
     }
 }
 
+fn remaining(map: &[u16], size: usize) -> u16 {
+    let flags = map[..size].iter().filter(|&&c| c >= 20).count() as u16;
+    map[size].saturating_sub(flags)
+}
 
-fn main() -> Result<()> {
-    terminal::enable_raw_mode()?;
-    let (tx, rx) = mpsc::channel::<Event>();
-    spawn(move || kb_listen(tx));
+fn check_game(map: &[u16], size: usize) -> bool {
+    (0..size).all(|i| (map[i] % 10 == 9) == (map[i] >= 20))
+}
 
-    let _ = stdout().flush();
-    //TODO: menu, settings
-    let dim = (5u16, 5u16);
+fn game_loop(dim: (u16, u16), map: &mut Vec<u16>, cursor: &mut (u16, u16), rx: mpsc::Receiver<Event>) -> Result<i8>{
     let size: usize = (dim.0 * dim.1).into();
-    let map = generate_map(dim.0, dim.1, 40)?;
-    let mut cursor = (dim.0 / 2, dim.1 / 2);
-    print!("{:?}\r\n", map);
-    let _ = display(dim.0, dim.1, &map, &size, cursor);
+    let mut moves = 0;
 
     while let Ok(event) = rx.recv() {
         if let Event::Key(key) = event {
@@ -204,10 +229,74 @@ fn main() -> Result<()> {
                         cursor.0 += 1;
                     }
                 },
-                _ => todo!()
+                KeyCode::Char('e') => {
+                    let idx = (cursor.1 * dim.0 + cursor.0) as usize;
+                    if map[idx] >= 20 {
+                        map[idx] -= 10;
+                    } else if map[idx] >= 10 && remaining(map, size) > 0 {
+                        map[idx] += 10;
+                    }
+                },
+                KeyCode::Char('c') => {
+                    if check_game(map, size) {
+                        return Ok(1);
+                    }
+                    print!("The game is not complete, {} mines left to find.\r\n", remaining(map, size));
+                },
+                KeyCode::Char(' ') => {
+                    let idx = (cursor.1 * dim.0 + cursor.0) as usize;
+                    if map[idx] >= 20 {
+                        continue; // flagged tiles can't be discovered
+                    }
+                    if moves == 0 {
+                        if map[idx] % 10 == 9 {
+                            map[idx] = 10; // no mine on 1st move
+                            map[size] -= 1;
+                        }
+                        fill_counts(dim.0, dim.1, map)?;
+                    }
+                    reveal_tile(dim.0, dim.1, map, cursor.0, cursor.1)?;
+                    if map[idx] == 9 {
+                        for i in 0..size {
+                            if map[i] % 10 == 9 {
+                                map[i] = 9;
+                            }
+                        }
+                        let _ = display(dim.0, dim.1, map, *cursor);
+                        return Ok(2);
+                    }
+                    moves += 1;
+                },
+                _ => continue
             }
         }
-        let _ = display(dim.0, dim.1, &map, &size, cursor);
+        let _ = display(dim.0, dim.1, map, *cursor);
+    }
+    return Ok(0);
+}
+
+fn main() -> Result<()> {
+    terminal::enable_raw_mode()?;
+    let (tx, rx) = mpsc::channel::<Event>();
+    spawn(move || kb_listen(tx));
+
+    let _ = stdout().flush();
+    //TODO: menu, settings
+    let dim = (10u16, 10u16);
+    let amount = 20;    // 0-255
+    let mut map = generate_map(dim.0, dim.1, amount)?;
+    let mut cursor = (dim.0 / 2, dim.1 / 2);
+    let _ = display(dim.0, dim.1, &map, cursor);
+    
+    let status = game_loop(dim, &mut map, &mut cursor, rx)?;
+
+    if status == 1 {
+        print!("\r\nYou won !\r\n");
+    } else if status == 2 {
+        print!("\r\nYou have unfortunately been obliterated by a mine.\r\n");
+        //TODO: more death messages
+    } else if status == -1 {
+        print!("Error");
     }
 
     terminal::disable_raw_mode()?;
@@ -225,12 +314,3 @@ fn main() -> Result<()> {
 //          20      undiscovered, marked, safe
 //          21-28   undiscovered, marked, n mines around
 //          29      undiscovered, marked, mine
-
-// wsad or arrows to move cursor, shift to mark, space to discover
-
-// map generates
-// calculate around
-// display
-// player clicks somewhere (or selects with the cursor)
-// remove if mine on click, maybe move it
-// propagate
