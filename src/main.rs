@@ -36,6 +36,7 @@ fn display(width: u16, height: u16, map: &Vec<u16>, cursor: (u16, u16)) -> Resul
                 0 => {
                     stdout()
                         .execute(SetBackgroundColor(Color::White))?
+                        .execute(SetForegroundColor(Color::Black))?
                         .execute(Print(content_a.to_owned() + " " + content_c))?
                         .execute(ResetColor)?;
                 },
